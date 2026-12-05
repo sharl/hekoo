@@ -1,8 +1,39 @@
 ## hekoo
 
-bring your messages/images on the taskbar
+**No plugins. No DLLs. No injection. If it can POST JSON, it can live on your taskbar.**
 
 ![hekoo](Assets/icon.png)
+
+hekoo is a thin host that draws a strip of segments on the Windows taskbar.
+It runs nobody's code. Anything that can send an HTTP request — a shell
+script, a cron job, a program on another machine — can post text and images
+to the strip, and they appear on the taskbar.
+
+Widget frameworks usually ask you to move in: your code runs inside the
+host as a plugin, a script, or a DLL, or the host injects itself into
+Explorer. hekoo asks for none of that. The whole contract is a JSON shape.
+Posters stay where they already live, in any language, on any host —
+including a different computer. The host just receives, orders, and draws.
+
+Segments are leased, not installed: each post carries a TTL and quietly
+expires. A poster that dies leaves nothing behind. A poster that keeps
+posting stays. The host keeps no configuration and no state beyond what
+is on screen.
+
+### What lives on the band
+
+From daily use, all of it posted from outside:
+
+- Weather transcribed from AMeDAS every five minutes (icon + temperature
+  and snow depth)
+- YouTube upcoming-stream countdowns, posted from a Mac mini on the LAN
+  (channel icon + "+Nh", switching to the stream thumbnail at start time)
+- A hallway camera snapshot (RTSP -> ffmpeg -> one frame -> thumbnail)
+- Version numbers of other tools — a changed number means a new release
+- The angry face of a tray app, leased ten seconds at a time while it is
+  angry, deleted when it calms down
+
+Text and images are the whole vocabulary. So far, they have been enough.
 
 ### What does 'hekoo' mean?
 
@@ -144,6 +175,16 @@ $ curl -s 192.168.0.1:19876/territory | jq .
   }
 }
 ```
+
+### Notes
+
+- The strip shares the taskbar politely: it seats itself behind existing
+  residents, follows them as they grow and shrink, and never covers a
+  neighbour. When space runs out, segments degrade in a fixed order
+  instead of pushing anyone aside.
+- hekoo listens on the LAN so posters on other machines can reach it.
+  There is no authentication — it is built for personal use on a trusted
+  network.
 
 ### SEE ALSO
 
