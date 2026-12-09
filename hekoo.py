@@ -872,6 +872,27 @@ def _find_child_uia(elem, pred, depth=0):
     return None
 
 
+def _repeater_button_right(repeater, notify_left):
+    """TaskbarFrameRepeater のうち、タスクボタン群の右端を返す。
+
+    容器そのものの BoundingRectangle はシステムトレイまで含んで
+    右端まで伸びることがある (2026-12-09 実機で確認)。そのまま
+    使うと右ゾーンの最大幅が負になり、右帯が居場所を失う。
+    SystemTray 系の子を除き、TrayNotifyWnd より左で終わる子の
+    右端の最大をボタン群の右端とする。
+    """
+    rights = []
+    for child in repeater.GetChildren():
+        if (child.ClassName or '').startswith('SystemTray.'):
+            continue
+        right = child.BoundingRectangle.right
+        if right <= notify_left:
+            rights.append(right)
+    if rights:
+        return max(rights)
+    return repeater.BoundingRectangle.right
+
+
 def zone_observer(stop, state):
     """UIA 専用スレッド。ゾーンを観測して Queue に流すだけ。窓には触らない。
 
@@ -904,7 +925,12 @@ def zone_observer(stop, state):
                     trect = tray.BoundingRectangle
                     rep = repeater.BoundingRectangle
                     ntf = notify.BoundingRectangle
-                    snap = compute_zones(trect.left, rep.left, rep.right, ntf.left)
+                    rep_right = _repeater_button_right(repeater, ntf.left)
+                    snap = compute_zones(trect.left, rep.left, rep_right, ntf.left)
+                    if snap[0][1] < 0 or snap[1][1] < 0:
+                        # 逆転した観測は材料が壊れている。要素を捨てて
+                        # 次の周期で探し直す (snap=None の既存経路に乗せる)
+                        snap = None
                 if snap != last:
                     state.q.put(snap)
                     last = snap
