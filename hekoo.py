@@ -47,6 +47,7 @@ import logging
 import queue
 import re
 import signal
+import socket
 import sys
 import threading
 import time
@@ -427,9 +428,33 @@ def make_handler(store, offsets=None, territory=None):
     return Handler
 
 
+class _ApiServer(ThreadingHTTPServer):
+    # ThreadingHTTPServer の既定 (allow_reuse_address=1) は Windows では
+    # 同じポートへの多重 bind を許してしまい、二つ目の個体が黙って
+    # 起動して POST を分け合う (2026-12-09 実機で確認)。ポートを
+    # 排他的に掴むことが、そのまま単一起動の証拠になる。
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(
+                socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def start_api(store, port=PORT, offsets=None, territory=None):
-    """API スレッドを立てる。戻り値はサーバ (テスト用に触れるように)。"""
-    server = ThreadingHTTPServer((HOST, port), make_handler(store, offsets, territory))
+    """API スレッドを立てる。戻り値はサーバ (テスト用に触れるように)。
+
+    ポートを掴めなければ、既に別の個体が居るということなので
+    起動を止める。多重起動した帯が POST を分け合うより、後から
+    来た個体が黙って引く方が分かりやすい。
+    """
+    try:
+        server = _ApiServer((HOST, port), make_handler(store, offsets, territory))
+    except OSError as e:
+        _log(f"api: port {port} を掴めないので起動を止める ({e})")
+        raise SystemExit(f"hekoo は既に起動している (port {port})")
     t = threading.Thread(target=server.serve_forever, name="hekoo-api", daemon=True)
     t.start()
     return server
