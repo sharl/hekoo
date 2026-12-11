@@ -84,7 +84,7 @@ def getVersion():
 HOST = ""                       # 既定は全インタフェース (WSL からそのまま叩ける)。このマシンだけに閉じるなら "127.0.0.1"
 PORT = 19876
 VERSION = getVersion()
-MAX_WIDTH = 480                 # 帯の最大幅 px。これを超えた分は出さない
+MAX_WIDTH = 480                 # 右帯の最大幅 px。左帯は領土まで伸びてよい
 FONT_SIZE = 22                  # 大きく読めることが前提
 PAD_X = 10                      # 帯の左右の余白
 GAP = 18                        # セグメント間の余白
@@ -763,8 +763,9 @@ def _choose_left_seat(rects, declared, zone_end=None):
     同点なら申告位置。予算の数え方は _left_budget と同じ。
     """
     def budget(start, wall):
-        b = MAX_WIDTH if zone_end is None \
-            else min(MAX_WIDTH, zone_end - start)
+        # 左帯は MAX_WIDTH で止めず、領土 (ゾーン端と壁の狭い方) まで
+        # 伸びてよい (2026-12-11)。ゾーン未観測の間だけ従来の上限で数える。
+        b = MAX_WIDTH if zone_end is None else zone_end - start
         if wall is not None:
             b = min(b, wall - start)
         return max(0, b)
@@ -1599,10 +1600,15 @@ class LeftStripHost(StripHost):
         return rects
 
     def _left_budget(self, start, wall):
-        """左帯の描画幅予算。座席から見て、ゾーン端と前方の壁の狭い方で絞る。"""
+        """左帯の描画幅予算。座席から見て、ゾーン端と前方の壁の狭い方で絞る。
+
+        左帯は MAX_WIDTH で止めず、領土のそばまで伸びてよい
+        (2026-12-11)。右帯は従来どおり MAX_WIDTH が上限。
+        ゾーン未観測の間だけ従来の上限で数える。
+        """
         if self.zone_state is not None and self.zone_state.current is not None:
             (l_org, l_max), _r = self.zone_state.current
-            budget = min(MAX_WIDTH, l_org + l_max - start)
+            budget = l_org + l_max - start
         else:
             budget = MAX_WIDTH
         if wall is not None:
