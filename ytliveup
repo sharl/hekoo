@@ -1,0 +1,133 @@
+#!/bin/bash
+# -*- coding: utf-8 -*-
+# prerequisites:
+#   curl jo jq yt-dlp
+#
+#   apt-get install curl jo jq
+#   brew install yt-dlp
+#
+# usage:
+#  ytliveup [channel] [segment]
+#
+# examples:
+#  ytliveup uchikubigokumon-doukoukai
+#  ytliveup ドラゴンクエストX dqx
+#
+export PATH=$HOME/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:${PATH}
+
+HOST=192.168.0.1
+
+# variable definitions
+CHNAME=${1:-UN_NERV}
+SEGMENT=${2:-$CHNAME}
+BASE_URL=https://www.youtube.com/\@${CHNAME}/streams
+SEGMENT_URL=http://${HOST}:19876/segments/${SEGMENT,,}
+LIMIT_DAYS=100
+# 実行間隔(分)
+CHECK_INTERVAL=10
+TTL=$(( (CHECK_INTERVAL + 2) * 60 ))
+LOG=/tmp/hekoo_${SEGMENT,,}.log
+
+function log() {
+    message="$*"
+    echo $(date +'%Y/%m/%d %H:%M:%S') "[$$]" "${message}" | tee -a ${LOG}
+}
+
+function iserr() {
+    grep -q true && echo OK ${SEGMENT,,} || echo NG ${SEGMENT,,} '=~ ^[a-z0-9_-]+$'
+}
+
+log ====== script start ======
+
+# setup cleanup temp file
+list_json_file=$(/bin/mktemp hekoo.${CHNAME}.XXXXXXXX.json)
+trap "log ====== script end ======; /bin/rm -f ${list_json_file}" 0 1 2 3 15
+
+# get playlist
+yt-dlp --flat-playlist --lazy-playlist --playlist-items 1:10 --dump-single-json ${BASE_URL} |\
+    tee /tmp/test_${SEGMENT,,}.json > ${list_json_file}
+ICON_URL=$(jq -r '.thumbnails[] | select(.id=="7") | .url' ${list_json_file})
+
+# is_live
+log is_live check start
+LIVE_ID=$(jq -r '[.entries[] | select(.live_status=="is_live") | .id][-1]' ${list_json_file})
+if [ ! -z "${LIVE_ID}" -a "${LIVE_ID}" != null ]; then
+    NAME=${SEGMENT,,}
+
+    LIVE_THUMB=https://i.ytimg.com/vi/${LIVE_ID}/hqdefault_live.jpg
+    log LIVE_THUMB=${LIVE_THUMB}
+    jo \
+	text="${NAME:0:2}" \
+	image="$(curl -s ${LIVE_THUMB} | convert - -resize 10% - | base64 -w0)" \
+	zone="${ZONE:-left}" ttl="${TTL}" | \
+	curl -s --json @- "${SEGMENT_URL}" | jq .ok |\
+	log POST is_live $(iserr)
+    log is_live check done
+    exit
+fi
+log is_live check miss
+
+# get live waiting list newest order
+WAIT_IDS=$(jq -r '.entries[] | select(.live_status=="is_upcoming") | .id' ${list_json_file} | tac)
+log WAIT_IDS="$(echo ${WAIT_IDS})"
+for WAIT_ID in ${WAIT_IDS}; do
+    log WAIT_ID=${WAIT_ID}
+
+    # is_upcoming
+    TARGET_URL=https://www.youtube.com/watch?v=${WAIT_ID}
+    log is_upcoming check start TARGET_URL=${TARGET_URL}
+    if [ ! -z "${TARGET_URL}" -a "${TARGET_URL}" != "null" ]; then
+	ERROR=$(yt-dlp --dump-single-json "${TARGET_URL}" 2>&1 | head -1)
+	log "$(echo ${ERROR})"
+	after=$(echo ${ERROR} | sed -e 's/^.*will begin in \(.* \(day\|hour\|minute\|few moments\)\).*$/\1/p;d')
+	# log after=${after}
+	if [ -z "${after}" ]; then
+	    log ${WAIT_ID} maybe MEMBERSHIP ONLY
+	else
+	    sp=${after/* /}
+	    nn=${after/ */}
+	    aft=
+	    case "${sp}" in
+		"day")
+		    test ${nn} -le ${LIMIT_DAYS} && aft="${nn}${sp:0:1}"
+		    ;;
+		"hour"|"minute")
+		    aft="${nn}${sp:0:1}"
+		    ;;
+		*)
+		    ;;
+	    esac
+	    if [ ! -z "$aft" ]; then
+		mm=${nn}
+		# DEBUG
+		# sp=minute
+		# mm=1
+		(
+		    for i in $(seq ${CHECK_INTERVAL}); do
+			aft="${mm}${sp:0:1}"
+			# log aft=${aft}
+			jo \
+			    text="${aft}" \
+			    image="$(curl -s ${ICON_URL} | convert - -resize 10% - | base64 -w0)" \
+			    zone="${ZONE:-left}" ttl="${TTL}" | \
+			    curl -s --json @- "${SEGMENT_URL}" | jq .ok |\
+			    log POST aft=${aft} $(iserr)
+			if [[ "${aft: -1}" =~ [dh] ]]; then
+			    log 'cond [dh] exit'
+			    exit 254
+			fi
+			mm=$((mm - 1))
+			# log countdown i=$i mm=${mm}
+			test "${i}" -ge ${CHECK_INTERVAL} -o "${mm}" -lt 0 && exit 254
+			log sleep
+			sleep 60
+		    done
+		)
+		test $? = 254 && exit
+	    else
+		curl -s -X DELETE "${SEGMENT_URL}" > /dev/null
+		log DELETE "${SEGMENT,,}"
+	    fi
+	fi
+    fi
+done

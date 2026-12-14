@@ -194,6 +194,30 @@ Plain JSON works too: curl --json '{"text": "hello, hekoo"}' ...
 
 https://github.com/jpmens/jo
 
+## Sample Script
+
+**ytliveup**
+
+Script that shows how many times remain until YouTube Live stream begins.
+
+This displays the time until next scheduled live stream in the left-hand zone.
+
+```
+$ ytliveup hololive
+2026/12/14 20:19:56 [86591] ====== script start ======
+2026/12/14 20:19:57 [86591] is_live check start
+2026/12/14 20:19:57 [86591] is_live check miss
+2026/12/14 20:19:57 [86591] WAIT_IDS=1hEmuJOxNTI
+2026/12/14 20:19:57 [86591] WAIT_ID=1hEmuJOxNTI
+2026/12/14 20:19:57 [86591] is_upcoming check start TARGET_URL=https://www.youtube.com/watch?v=1hEmuJOxNTI
+2026/12/14 20:19:59 [86591] ERROR: [youtube] 1hEmuJOxNTI: This live event will begin in 16 days.
+2026/12/14 20:19:59 [86591] POST aft=16d OK hololive
+2026/12/14 20:19:59 [86591] cond [dh] exit
+2026/12/14 20:19:59 [86591] ====== script end ======
+```
+
+It is designed to be executed at 10-minute intervals.
+
 ## Build
 
 ```powershell
