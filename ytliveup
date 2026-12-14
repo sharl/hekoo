@@ -1,9 +1,9 @@
 #!/bin/bash
 # -*- coding: utf-8 -*-
 # prerequisites:
-#   curl jo jq yt-dlp
+#   curl jo jq yt-dlp convert
 #
-#   apt-get install curl jo jq
+#   apt-get install curl jo jq imagemagick
 #   brew install yt-dlp
 #
 # usage:
@@ -15,7 +15,10 @@
 #
 export PATH=$HOME/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:${PATH}
 
+# YOUR HEKOO HOST IP ADDRESS
 HOST=192.168.0.1
+# 実行間隔(分)
+CHECK_INTERVAL=10
 
 # variable definitions
 CHNAME=${1:-UN_NERV}
@@ -23,8 +26,6 @@ SEGMENT=${2:-$CHNAME}
 BASE_URL=https://www.youtube.com/\@${CHNAME}/streams
 SEGMENT_URL=http://${HOST}:19876/segments/${SEGMENT,,}
 LIMIT_DAYS=100
-# 実行間隔(分)
-CHECK_INTERVAL=10
 TTL=$(( (CHECK_INTERVAL + 2) * 60 ))
 LOG=/tmp/hekoo_${SEGMENT,,}.log
 
