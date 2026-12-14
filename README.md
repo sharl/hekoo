@@ -202,6 +202,8 @@ Script that shows how many times remain until YouTube Live stream begins.
 
 This displays the time until next scheduled live stream in the left-hand zone.
 
+![sample image](Assets/script-sample-image.png)
+
 ```
 $ ytliveup hololive
 2026/12/14 20:19:56 [86591] ====== script start ======
