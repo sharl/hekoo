@@ -198,7 +198,7 @@ https://github.com/jpmens/jo
 
 **ytliveup**
 
-Script that shows how many times remain until YouTube Live stream begins.
+Script that shows how much time remains until YouTube Live stream begins.
 
 This displays the time until next scheduled live stream in the left-hand zone.
 
