@@ -46,7 +46,7 @@ trap "log ====== script end ======; /bin/rm -f ${list_json_file}" 0 1 2 3 15
 
 # get playlist
 yt-dlp --flat-playlist --lazy-playlist --playlist-items 1:10 --dump-single-json ${BASE_URL} |\
-    tee /tmp/test_${SEGMENT,,}.json > ${list_json_file}
+    tee /tmp/ytliveup_${SEGMENT,,}.json > ${list_json_file}
 ICON_URL=$(jq -r '.thumbnails[] | select(.id=="7") | .url' ${list_json_file})
 
 # is_live
