@@ -38,6 +38,21 @@ function iserr() {
     grep -q true && echo OK ${SEGMENT,,} || echo NG ${SEGMENT,,} '=~ ^[a-z0-9_-]+$'
 }
 
+function LIVE() {
+    STREAM_ID=$1
+    message=$2
+
+    NAME=${SEGMENT,,}
+    LIVE_THUMB=https://i.ytimg.com/vi/${STREAM_ID}/hqdefault_live.jpg
+    (log LIVE_THUMB=${LIVE_THUMB})
+    jo \
+	text="${NAME:0:2}" \
+	image="$(curl -s ${LIVE_THUMB} | convert - -resize 10% - | base64 -w0)" \
+	zone="${ZONE:-left}" ttl="${TTL}" | \
+	curl -s --json @- "${SEGMENT_URL}" | jq .ok |\
+	log POST "${message}" $(iserr)
+}
+
 log ====== script start ======
 
 # setup cleanup temp file
@@ -53,16 +68,7 @@ ICON_URL=$(jq -r '.thumbnails[] | select(.id=="7") | .url' ${list_json_file})
 log is_live check start
 LIVE_ID=$(jq -r '[.entries[] | select(.live_status=="is_live") | .id][-1]' ${list_json_file})
 if [ ! -z "${LIVE_ID}" -a "${LIVE_ID}" != null ]; then
-    NAME=${SEGMENT,,}
-
-    LIVE_THUMB=https://i.ytimg.com/vi/${LIVE_ID}/hqdefault_live.jpg
-    log LIVE_THUMB=${LIVE_THUMB}
-    jo \
-	text="${NAME:0:2}" \
-	image="$(curl -s ${LIVE_THUMB} | convert - -resize 10% - | base64 -w0)" \
-	zone="${ZONE:-left}" ttl="${TTL}" | \
-	curl -s --json @- "${SEGMENT_URL}" | jq .ok |\
-	log POST is_live $(iserr)
+    LIVE "${LIVE_ID}" is_live
     log is_live check done
     exit
 fi
@@ -81,6 +87,9 @@ for WAIT_ID in ${WAIT_IDS}; do
 	ERROR=$(yt-dlp --dump-single-json "${TARGET_URL}" 2>&1 | head -1)
 	log "$(echo ${ERROR})"
 	after=$(echo ${ERROR} | sed -e 's/^.*will begin in \(.* \(day\|hour\|minute\|few moments\)\).*$/\1/p;d')
+
+	# after="This live event will begin in a few moments"
+
 	# log after=${after}
 	if [ -z "${after}" ]; then
 	    log ${WAIT_ID} maybe MEMBERSHIP ONLY
@@ -95,10 +104,19 @@ for WAIT_ID in ${WAIT_IDS}; do
 		"hour"|"minute")
 		    aft="${nn}${sp:0:1}"
 		    ;;
+		"moments")
+		    aft=afm	# a few moments
+		    ;;
 		*)
 		    ;;
 	    esac
 	    if [ ! -z "$aft" ]; then
+		# This live event will begin in a few moments.
+		if [ "${aft}" = "afm" ]; then
+		    LIVE "${WAIT_ID}" "wait a few moments"
+		    exit
+		fi
+
 		mm=${nn}
 		# DEBUG
 		# sp=minute
