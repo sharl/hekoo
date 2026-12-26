@@ -816,6 +816,18 @@ class OffsetState:
             self._value = value
 
 
+class PlateState:
+    """両帯で共有するプレート alpha の置き場所。
+
+    右帯のメニューで切り替え、左帯も同じ値で描く。窓を触るのは
+    メインスレッドだけなので錠前は要らない。保存はメモリ上のみで、
+    再起動したら既定値 (透明) に戻る。
+    """
+
+    def __init__(self):
+        self.alpha = PLATE_ALPHA_MIN  # 0 だとクリックが素通りするので下限は 1
+
+
 def _left_territory(zone, start, wall):
     """左の領土 [from, to] を合成する (純粋関数)。
 
@@ -1087,11 +1099,14 @@ class StripHost:
     WINDOW_CLASS = "HekooStripWindow"
     WINDOW_TITLE = "hekoo"
 
-    def __init__(self, store, zone_state=None, offset_state=None, territory_state=None):
+    def __init__(self, store, zone_state=None, offset_state=None, territory_state=None,
+                 plate_state=None):
         self.store = store
         self.zone_state = zone_state
         self.offset_state = offset_state
         self.territory_state = territory_state
+        self.plate_state = plate_state if plate_state is not None else PlateState()
+        self._plate_seen = None  # 最後に描いたプレート alpha (変わったら描き直す)
         self._budget = None      # 現在の描画幅予算 (変わったら描き直す)
         self._zones_seen = None  # 最後にログへ出したゾーン
         self._wall_seen = None   # 左帯用: 最後にログへ出した先住人の壁
@@ -1108,8 +1123,6 @@ class StripHost:
         self._zstate = None
         self._tray_rect = None
         self._class_atom = None
-        self.plate_alpha = PLATE_ALPHA_MIN  # プレートの alpha の既定値 (透明)。
-                                # 0 だとクリックが素通りするので下限は 1
 
     # --- 窓の生成と親子付け ---
     def attach(self):
@@ -1433,6 +1446,9 @@ class StripHost:
                 _log(f"tray: rect changed {self._tray_rect} -> {rect}")
                 self._version = -1
             self._tray_rect = rect
+        if self.plate_state.alpha != self._plate_seen:
+            self._plate_seen = self.plate_state.alpha
+            self._version = -1  # プレートが変わったら描き直す
         for n in self.store.purge_expired():
             _log(f"expire: {n} (ttl)")
         self._drain_zones()
@@ -1455,7 +1471,7 @@ class StripHost:
             img = None
             degraded = False
             if budget > 0:
-                img, degraded = _render_strip(right_items, bg=(0, 0, 0, self.plate_alpha), max_width=budget)
+                img, degraded = _render_strip(right_items, bg=(0, 0, 0, self.plate_state.alpha), max_width=budget)
                 if img is None and right_items:
                     degraded = True  # 入りきって消えたのも縮退の極限
             self._watch_state("right", bool(right_items), budget, degraded,
@@ -1463,7 +1479,7 @@ class StripHost:
             if img is None and SHOW_PLACEHOLDER and budget > 0:
                 # 空でも名札だけは出す: 「常駐したよ、ここに出るよ」が見える方が
                 # 確認が楽 (本人の指摘)。本物のセグメントが来たらそちらに譲る
-                img = render_strip([("hekoo", [PLACEHOLDER_TEXT], None, "right")], color=PLACEHOLDER_COLOR, bg=(0, 0, 0, self.plate_alpha), max_width=budget)
+                img = render_strip([("hekoo", [PLACEHOLDER_TEXT], None, "right")], color=PLACEHOLDER_COLOR, bg=(0, 0, 0, self.plate_state.alpha), max_width=budget)
             if img is None:
                 win32gui.ShowWindow(self.hwnd, win32con.SW_HIDE)
                 self._size = (0, 0)
@@ -1487,7 +1503,7 @@ class StripHost:
         win32gui.AppendMenu(menu, win32con.MF_STRING, self.ID_VERSION, f"hekoo {VERSION}")
         win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
         alpha_flags = win32con.MF_STRING
-        if self.plate_alpha == PLATE_ALPHA_MIN:
+        if self.plate_state.alpha == PLATE_ALPHA_MIN:
             alpha_flags |= win32con.MF_CHECKED
         win32gui.AppendMenu(menu, alpha_flags, self.ID_ALPHA, "Transparent plate")
         win32gui.AppendMenu(menu, win32con.MF_STRING, self.ID_EXIT, "Exit")
@@ -1497,9 +1513,9 @@ class StripHost:
         )
         win32gui.DestroyMenu(menu)
         if cmd == self.ID_ALPHA:
-            self.plate_alpha = PLATE_ALPHA_MIN if self.plate_alpha == PLATE_ALPHA_MAX else PLATE_ALPHA_MAX
+            self.plate_state.alpha = PLATE_ALPHA_MIN if self.plate_state.alpha == PLATE_ALPHA_MAX else PLATE_ALPHA_MAX
             self._version = -1  # 次のタイマで描き直させる
-            _log(f"plate: alpha={self.plate_alpha}")
+            _log(f"plate: alpha={self.plate_state.alpha}")
         elif cmd == self.ID_EXIT:
             # 終了経路の可視化 (2026-11-28): メニュー Exit が空振りして
             # プロンプトに戻らなかった件の切り分け用。destroy の前後と
@@ -1524,15 +1540,16 @@ class LeftStripHost(StripHost):
     止まる (被せない)。
 
     右クリックメニューは今のところ右帯の担当 (こちらは表示専用)。
-    プレート alpha も当面は既定 (透明) のまま。
+    プレート alpha は右帯と共有する。
     セグメントの失効処理 (purge) は右帯のタイマが担当する。
     """
 
     WINDOW_CLASS = "HekooStripWindowLeft"
     WINDOW_TITLE = "hekoo-left"
 
-    def __init__(self, store, zone_state=None, offset_state=None, territory_state=None):
-        super().__init__(store, zone_state, offset_state, territory_state)
+    def __init__(self, store, zone_state=None, offset_state=None, territory_state=None,
+                 plate_state=None):
+        super().__init__(store, zone_state, offset_state, territory_state, plate_state)
         self._start_follower = StartFollower()
         self._eff_start = None     # 座り直し適用後の開始位置
         self._follow_seen = None   # 最後にログへ出した開始位置
@@ -1646,6 +1663,9 @@ class LeftStripHost(StripHost):
             if self._tray_rect is not None and rect != self._tray_rect:
                 self._version = -1  # トレイの形が変わったら描き直す
             self._tray_rect = rect
+        if self.plate_state.alpha != self._plate_seen:
+            self._plate_seen = self.plate_state.alpha
+            self._version = -1  # プレートが変わったら描き直す
         version, items = self.store.snapshot()
         left_items = [it for it in items if it[3] == "left"]
         rects = self._left_rects()
@@ -1693,7 +1713,7 @@ class LeftStripHost(StripHost):
             img = None
             degraded = False
             if budget > 0:
-                img, degraded = _render_strip(left_items, bg=(0, 0, 0, self.plate_alpha), max_width=budget)
+                img, degraded = _render_strip(left_items, bg=(0, 0, 0, self.plate_state.alpha), max_width=budget)
                 if img is None and left_items:
                     degraded = True  # 入りきって消えたのも縮退の極限
             self._watch_state("left", bool(left_items), budget, degraded,
@@ -1794,8 +1814,9 @@ def main():
     start_api(store, offsets=offsets, territory=territory)
     zones = ZoneState()
     start_zone_observer(zones)
-    host = StripHost(store, zones, territory_state=territory)
-    left = LeftStripHost(store, zones, offsets, territory)
+    plate = PlateState()
+    host = StripHost(store, zones, territory_state=territory, plate_state=plate)
+    left = LeftStripHost(store, zones, offsets, territory, plate_state=plate)
     watchdog = Watchdog([host, left])
     watchdog.start()
     host.attach()
