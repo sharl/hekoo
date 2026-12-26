@@ -54,7 +54,7 @@ cd hekoo
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
-python hekoo.py
+pythonw hekoo.py
 ```
 
 ### Re-run
@@ -62,7 +62,7 @@ python hekoo.py
 ```powershell
 cd hekoo
 .\.venv\Scripts\activate
-python hekoo.py
+pythonw hekoo.py
 ```
 
 ## Usage
