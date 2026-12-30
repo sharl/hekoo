@@ -26,7 +26,8 @@
 #     zone で本籍を申告する (無申告は右起点)。タスクボタン群の端は
 #     UIA 観測スレッドが測り、帯はゾーンの最大幅に収めて被せない。
 #     右起点は先住人への回避 (avoid) つき。左起点の開始オフセットは
-#     POST /offset で申告する (右起点はトレイ端が観測できるので不要)
+#     POST /offset で申告する (右起点はトレイ端が観測できるので不要)。
+#     先住人との境界に残す余白は POST /gap/{left,right} で申告する
 #
 # お手本: krisgfx9/Wireless-Device-Battery-Monitor (Shell_TrayWnd の子窓方式)
 # テーマ追従の作法の出典: https://github.com/moses-palmer/pystray/issues/130
@@ -287,7 +288,7 @@ def _normalize_zone(value):
 
 
 def _normalize_offset(value):
-    """offset フィールド (px) を正規化する。
+    """offset / gap フィールド (px) を正規化する。
 
     0 以上の数なら int にして返す。それ以外 (負数、数でないもの、
     フィールド自が無い None) は False。bool は int の顔をして
@@ -318,7 +319,7 @@ def _decode_image(b64):
     return img
 
 
-def make_handler(store, offsets=None, territory=None):
+def make_handler(store, offsets=None, territory=None, gaps=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # 常駐物なので黙る
             pass
@@ -361,9 +362,42 @@ def make_handler(store, offsets=None, territory=None):
             _log(f"post: offset={value}")
             return self._send_json(200, {"ok": True, "offset": value})
 
+        def _gap_zone(self):
+            # /gap/{left,right} の zone を取り出す。合わなければ None
+            parts = self.path.strip("/").split("/")
+            if len(parts) == 2 and parts[0] == "gap" and parts[1] in ("left", "right"):
+                return parts[1]
+            return None
+
+        def _do_gap(self, zone):
+            # POST /gap/{left,right}: 境界に残す余白の申告を受ける
+            if gaps is None:
+                return self._send_json(404, {"ok": False, "error": "no such path"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_BODY:
+                return self._send_json(400, {"ok": False, "error": "bad body size"})
+            try:
+                obj = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError
+            except Exception:
+                return self._send_json(400, {"ok": False, "error": "need JSON body"})
+            value = _normalize_offset(obj.get("gap"))
+            if value is False:
+                return self._send_json(400, {"ok": False, "error": "bad gap"})
+            gaps.set(zone, value)
+            _log(f"post: gap {zone}={value}")
+            return self._send_json(200, {"ok": True, "zone": zone, "gap": value})
+
         def do_POST(self):
             if self.path == "/offset":
                 return self._do_offset()
+            gap_zone = self._gap_zone()
+            if gap_zone is not None:
+                return self._do_gap(gap_zone)
             name = self._name()
             if name is None:
                 return self._send_json(404, {"ok": False, "error": "no such path"})
@@ -419,6 +453,10 @@ def make_handler(store, offsets=None, territory=None):
                 return self._send_json(200, {"ok": True})
             if self.path == "/offset" and offsets is not None:
                 return self._send_json(200, {"ok": True, "offset": offsets.get()})
+            gap_zone = self._gap_zone()
+            if gap_zone is not None and gaps is not None:
+                return self._send_json(
+                    200, {"ok": True, "zone": gap_zone, "gap": gaps.get(gap_zone)})
             if self.path == "/territory" and territory is not None:
                 return self._send_json(200, {"ok": True, **territory.snapshot()})
             if self.path == "/segments":
@@ -443,7 +481,7 @@ class _ApiServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def start_api(store, port=PORT, offsets=None, territory=None):
+def start_api(store, port=PORT, offsets=None, territory=None, gaps=None):
     """API スレッドを立てる。戻り値はサーバ (テスト用に触れるように)。
 
     ポートを掴めなければ、既に別の個体が居るということなので
@@ -451,7 +489,7 @@ def start_api(store, port=PORT, offsets=None, territory=None):
     来た個体が黙って引く方が分かりやすい。
     """
     try:
-        server = _ApiServer((HOST, port), make_handler(store, offsets, territory))
+        server = _ApiServer((HOST, port), make_handler(store, offsets, territory, gaps))
     except OSError as e:
         _log(f"api: port {port} を掴めないので起動を止める ({e})")
         raise SystemExit(f"hekoo は既に起動している (port {port})")
@@ -752,7 +790,7 @@ def _follow_start(rects, start, zone_end=None):
     return seat
 
 
-def _choose_left_seat(rects, declared, zone_end=None):
+def _choose_left_seat(rects, declared, zone_end=None, gap=0):
     """左帯の座席を選ぶ (純粋関数)。(座席, 追わなかったか) を返す。
 
     座り直し (follow) した席と、申告位置に残る席 (先住人は壁に
@@ -765,9 +803,9 @@ def _choose_left_seat(rects, declared, zone_end=None):
     def budget(start, wall):
         # 左帯は MAX_WIDTH で止めず、領土 (ゾーン端と壁の狭い方) まで
         # 伸びてよい (2026-12-11)。ゾーン未観測の間だけ従来の上限で数える。
-        b = MAX_WIDTH if zone_end is None else zone_end - start
+        b = MAX_WIDTH if zone_end is None else zone_end - gap - start
         if wall is not None:
-            b = min(b, wall - start)
+            b = min(b, wall - gap - start)
         return max(0, b)
 
     followed = _follow_start(rects, declared, zone_end)
@@ -816,6 +854,28 @@ class OffsetState:
             self._value = value
 
 
+class GapState:
+    """左右 zone の境界に残す余白の申告の置き場所。
+
+    POST /gap/{left,right} で書かれる。anchor や wall は観測値の
+    ままにし、territory の端をその手前で止めるための値。HTTP
+    スレッドが書き、両帯が読むので錠前つき。保存はメモリ上のみで、
+    再起動したら既定値 0 に戻る。
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._values = {"left": 0, "right": 0}
+
+    def get(self, zone):
+        with self._lock:
+            return self._values[zone]
+
+    def set(self, zone, value):
+        with self._lock:
+            self._values[zone] = value
+
+
 class PlateState:
     """両帯で共有するプレート alpha の置き場所。
 
@@ -828,7 +888,7 @@ class PlateState:
         self.alpha = PLATE_ALPHA_MIN  # 0 だとクリックが素通りするので下限は 1
 
 
-def _left_territory(zone, start, wall):
+def _left_territory(zone, start, wall, gap=0):
     """左の領土 [from, to] を合成する (純粋関数)。
 
     zone は観測値 (起点, 最大幅)。from は座り直し適用後の
@@ -840,23 +900,24 @@ def _left_territory(zone, start, wall):
     if zone is None:
         return None
     origin, l_max = zone
-    end = origin + l_max
+    end = origin + l_max - gap
     if wall is not None:
-        end = min(end, wall)
+        end = min(end, wall - gap)
     return [start, end]
 
 
-def _right_territory(zone, anchor):
+def _right_territory(zone, anchor, gap=0):
     """右の領土 [from, to] を合成する (純粋関数)。
 
     zone は観測値 ((左...), (右起点, 右最大幅))、anchor は追随
     ポリシー適用後の値 (生の測定値だと戻り待ちの間は嘘になる)。
-    from はボタン群の右端、to はアンカー。
+    from はボタン群の右端、to はアンカーから gap だけ手前。
+    anchor 自体は観測値のまま変えない。
     """
     if zone is None or anchor is None:
         return None
     (r_org, r_max) = zone[1]
-    return [r_org - r_max, anchor]
+    return [r_org - r_max, anchor - gap]
 
 
 class TerritoryState:
@@ -871,17 +932,18 @@ class TerritoryState:
     def __init__(self):
         self._lock = threading.Lock()
         self._left = {"zone": None, "offset": LEFT_OFFSET, "start": None,
-                      "wall": None, "territory": None}
-        self._right = {"zone": None, "anchor": None, "territory": None}
+                      "wall": None, "gap": 0, "territory": None}
+        self._right = {"zone": None, "anchor": None, "gap": 0,
+                       "territory": None}
 
-    def put_left(self, zone, offset, start, wall, territory):
+    def put_left(self, zone, offset, start, wall, territory, gap=0):
         with self._lock:
             self._left = {"zone": zone, "offset": offset, "start": start,
-                          "wall": wall, "territory": territory}
+                          "wall": wall, "gap": gap, "territory": territory}
 
-    def put_right(self, zone, anchor, territory):
+    def put_right(self, zone, anchor, territory, gap=0):
         with self._lock:
-            self._right = {"zone": zone, "anchor": anchor,
+            self._right = {"zone": zone, "anchor": anchor, "gap": gap,
                            "territory": territory}
 
     def snapshot(self):
@@ -1100,11 +1162,12 @@ class StripHost:
     WINDOW_TITLE = "hekoo"
 
     def __init__(self, store, zone_state=None, offset_state=None, territory_state=None,
-                 plate_state=None):
+                 plate_state=None, gap_state=None):
         self.store = store
         self.zone_state = zone_state
         self.offset_state = offset_state
         self.territory_state = territory_state
+        self.gap_state = gap_state
         self.plate_state = plate_state if plate_state is not None else PlateState()
         self._plate_seen = None  # 最後に描いたプレート alpha (変わったら描き直す)
         self._budget = None      # 現在の描画幅予算 (変わったら描き直す)
@@ -1262,13 +1325,19 @@ class StripHost:
                 (l_org, l_max), (r_org, r_max) = snap
                 _log(f"zone: left origin={l_org} max={l_max} / right origin={r_org} max={r_max}")
 
+    def _gap(self, zone):
+        """申告された境界の余白。申告の置き場所が無ければ 0。"""
+        if self.gap_state is not None:
+            return self.gap_state.get(zone)
+        return 0
+
     def _right_budget(self, anchor):
         """右帯の描画幅予算。ゾーンが分かれば最大幅で絞り、分からなければ MAX_WIDTH。"""
         if anchor is None or self.zone_state is None or self.zone_state.current is None:
             return MAX_WIDTH
         (_l_org, _l_max), (r_org, r_max) = self.zone_state.current
         rep_right = r_org - r_max   # ボタン群の右端 (右ゾーンの左の壁)
-        return max(0, min(MAX_WIDTH, anchor - rep_right))
+        return max(0, min(MAX_WIDTH, anchor - self._gap("right") - rep_right))
 
     def _watch_state(self, prefix, has_items, budget, degraded, noplace_detail):
         """「居場所なかった」と「縮退した」を、状態が変わったときだけ出す。
@@ -1301,7 +1370,7 @@ class StripHost:
         if anchor is None:
             return False
         tx, ty, _tx2, ty2 = win32gui.GetWindowRect(self.tray)
-        sx = anchor - width
+        sx = anchor - self._gap("right") - width
         sy = ty + ((ty2 - ty) - height) // 2
         cx, cy = win32gui.ScreenToClient(self.tray, (sx, sy))
         if (cx, cy) == self._client_xy and (width, height) == self._size:
@@ -1455,13 +1524,13 @@ class StripHost:
         anchor = self._measure_anchor()
         budget = self._right_budget(anchor)
         snap = self.zone_state.current if self.zone_state is not None else None
-        terr = _right_territory(snap, anchor)
+        terr = _right_territory(snap, anchor, self._gap("right"))
         if terr != self._territory_seen:
             _log(f"territory: right {terr[0]}..{terr[1]}" if terr else "territory: right -")
             self._territory_seen = terr
         if self.territory_state is not None:
             zone_pair = [snap[1][0] - snap[1][1], snap[1][0]] if snap is not None else None
-            self.territory_state.put_right(zone_pair, anchor, terr)
+            self.territory_state.put_right(zone_pair, anchor, terr, self._gap("right"))
         version, items = self.store.snapshot()
         right_items = [it for it in items if it[3] == "right"]
         if version != self._version or budget != self._budget:
@@ -1548,8 +1617,9 @@ class LeftStripHost(StripHost):
     WINDOW_TITLE = "hekoo-left"
 
     def __init__(self, store, zone_state=None, offset_state=None, territory_state=None,
-                 plate_state=None):
-        super().__init__(store, zone_state, offset_state, territory_state, plate_state)
+                 plate_state=None, gap_state=None):
+        super().__init__(store, zone_state, offset_state, territory_state,
+                         plate_state, gap_state)
         self._start_follower = StartFollower()
         self._eff_start = None     # 座り直し適用後の開始位置
         self._follow_seen = None   # 最後にログへ出した開始位置
@@ -1625,11 +1695,11 @@ class LeftStripHost(StripHost):
         """
         if self.zone_state is not None and self.zone_state.current is not None:
             (l_org, l_max), _r = self.zone_state.current
-            budget = l_org + l_max - start
+            budget = l_org + l_max - self._gap("left") - start
         else:
             budget = MAX_WIDTH
         if wall is not None:
-            budget = min(budget, wall - start)
+            budget = min(budget, wall - self._gap("left") - start)
         return max(0, budget)
 
     def _place_left(self, width, height):
@@ -1672,7 +1742,7 @@ class LeftStripHost(StripHost):
         declared = self._left_origin() + self._left_offset()
         snap = self.zone_state.current if self.zone_state is not None else None
         zone_end = snap[0][0] + snap[0][1] if snap is not None else None
-        seat, declined = _choose_left_seat(rects, declared, zone_end)
+        seat, declined = _choose_left_seat(rects, declared, zone_end, self._gap("left"))
         start = self._start_follower.update(seat)
         self._eff_start = start
         if start != self._follow_seen:
@@ -1699,13 +1769,13 @@ class LeftStripHost(StripHost):
             self._wall_seen = wall
         budget = self._left_budget(start, wall)
         terr = _left_territory(snap[0] if snap is not None else None,
-                               start, wall)
+                               start, wall, self._gap("left"))
         if terr != self._territory_seen:
             _log(f"territory: left {terr[0]}..{terr[1]}" if terr else "territory: left -")
             self._territory_seen = terr
         if self.territory_state is not None:
             zone_pair = [snap[0][0], snap[0][0] + snap[0][1]] if snap is not None else None
-            self.territory_state.put_left(zone_pair, self._left_offset(), start, wall, terr)
+            self.territory_state.put_left(zone_pair, self._left_offset(), start, wall, terr, self._gap("left"))
         if version != self._version or budget != self._budget:
             self._version = version
             self._budget = budget
@@ -1810,13 +1880,14 @@ def main():
     _log(f"font: {_FONT_NAME}")
     store = SegmentStore()
     offsets = OffsetState()
+    gaps = GapState()
     territory = TerritoryState()
-    start_api(store, offsets=offsets, territory=territory)
+    start_api(store, offsets=offsets, territory=territory, gaps=gaps)
     zones = ZoneState()
     start_zone_observer(zones)
     plate = PlateState()
-    host = StripHost(store, zones, territory_state=territory, plate_state=plate)
-    left = LeftStripHost(store, zones, offsets, territory, plate_state=plate)
+    host = StripHost(store, zones, territory_state=territory, plate_state=plate, gap_state=gaps)
+    left = LeftStripHost(store, zones, offsets, territory, plate_state=plate, gap_state=gaps)
     watchdog = Watchdog([host, left])
     watchdog.start()
     host.attach()

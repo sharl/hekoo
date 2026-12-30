@@ -116,6 +116,22 @@ $ jo offset=152 | curl -s --json @- 192.168.0.1:19876/offset
 {"ok": true, "offset": 152}
 ```
 
+### gap
+
+Some residents need a little room at their edge to stay in their seat.
+If the strip touches such a resident, the resident may yield and move
+away. A gap declaration keeps the strip that many pixels short of the
+boundary, without changing the observed anchor or wall:
+
+```bash
+$ jo gap=10 | curl -s --json @- 192.168.0.1:19876/gap/right
+{"ok": true, "zone": "right", "gap": 10}
+```
+
+The left zone takes the same declaration at `/gap/left`. Both gaps
+default to 0 and live in memory only, so declare them again after a
+restart - a periodic declaration, like the offset, works well.
+
 ### get segments
 
 ```bash
@@ -158,6 +174,7 @@ $ curl -s 192.168.0.1:19876/territory | jq .
     "offset": 0,
     "start": 298,
     "wall": null,
+    "gap": 0,
     "territory": [
       298,
       1016
@@ -169,6 +186,7 @@ $ curl -s 192.168.0.1:19876/territory | jq .
       1856
     ],
     "anchor": 1856,
+    "gap": 0,
     "territory": [
       1545,
       1856
