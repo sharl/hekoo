@@ -1157,6 +1157,8 @@ class StripHost:
     ID_EXIT = 1001
     ID_VERSION = 1002  # バージョン表記 (選んでも何もしない名乗り専用)
     ID_ALPHA = 1003    # プレートの alpha 切り替え (255 ⇄ 1)
+    ID_GAP_BASE = 1100  # 右 gap の数値サブメニュー (ID_GAP_BASE + 候補の添字)
+    GAP_CHOICES = (0, 4, 8, 10, 12, 16)
 
     WINDOW_CLASS = "HekooStripWindow"
     WINDOW_TITLE = "hekoo"
@@ -1575,6 +1577,17 @@ class StripHost:
         if self.plate_state.alpha == PLATE_ALPHA_MIN:
             alpha_flags |= win32con.MF_CHECKED
         win32gui.AppendMenu(menu, alpha_flags, self.ID_ALPHA, "Transparent plate")
+        gap_menu = win32gui.CreatePopupMenu()
+        current_gap = self._gap("right")
+        choices = self.GAP_CHOICES
+        if current_gap not in choices:
+            choices = tuple(sorted(choices + (current_gap,)))
+        for index, value in enumerate(choices):
+            flags = win32con.MF_STRING
+            if value == current_gap:
+                flags |= win32con.MF_CHECKED
+            win32gui.AppendMenu(gap_menu, flags, self.ID_GAP_BASE + index, str(value))
+        win32gui.AppendMenu(menu, win32con.MF_POPUP, gap_menu, "Gap right")
         win32gui.AppendMenu(menu, win32con.MF_STRING, self.ID_EXIT, "Exit")
         x, y = win32api.GetCursorPos()
         cmd = win32gui.TrackPopupMenu(
@@ -1585,6 +1598,12 @@ class StripHost:
             self.plate_state.alpha = PLATE_ALPHA_MIN if self.plate_state.alpha == PLATE_ALPHA_MAX else PLATE_ALPHA_MAX
             self._version = -1  # 次のタイマで描き直させる
             _log(f"plate: alpha={self.plate_state.alpha}")
+        elif self.ID_GAP_BASE <= cmd < self.ID_GAP_BASE + len(choices):
+            value = choices[cmd - self.ID_GAP_BASE]
+            if self.gap_state is not None:
+                self.gap_state.set("right", value)
+            self._version = -1  # 次のタイマで描き直させる
+            _log(f"menu: gap right={value}")
         elif cmd == self.ID_EXIT:
             # 終了経路の可視化 (2026-11-28): メニュー Exit が空振りして
             # プロンプトに戻らなかった件の切り分け用。destroy の前後と

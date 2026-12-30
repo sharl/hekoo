@@ -130,7 +130,9 @@ $ jo gap=10 | curl -s --json @- 192.168.0.1:19876/gap/right
 
 The left zone takes the same declaration at `/gap/left`. Both gaps
 default to 0 and live in memory only, so declare them again after a
-restart - a periodic declaration, like the offset, works well.
+restart - a periodic declaration, like the offset, works well. The
+right gap can also be picked from the strip's right-click menu, under
+"Gap right", while looking at the result.
 
 ### get segments
 
