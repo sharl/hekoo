@@ -319,7 +319,7 @@ def _decode_image(b64):
     return img
 
 
-def make_handler(store, offsets=None, territory=None, gaps=None):
+def make_handler(store, offsets=None, territory=None, gaps=None, resets=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # 常駐物なので黙る
             pass
@@ -393,6 +393,10 @@ def make_handler(store, offsets=None, territory=None, gaps=None):
             return self._send_json(200, {"ok": True, "zone": zone, "gap": value})
 
         def do_POST(self):
+            if self.path == "/reset" and resets is not None:
+                generation = resets.request()
+                _log(f"post: reset placement generation={generation}")
+                return self._send_json(200, {"ok": True, "reset": generation})
             if self.path == "/offset":
                 return self._do_offset()
             gap_zone = self._gap_zone()
@@ -481,7 +485,7 @@ class _ApiServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def start_api(store, port=PORT, offsets=None, territory=None, gaps=None):
+def start_api(store, port=PORT, offsets=None, territory=None, gaps=None, resets=None):
     """API スレッドを立てる。戻り値はサーバ (テスト用に触れるように)。
 
     ポートを掴めなければ、既に別の個体が居るということなので
@@ -489,7 +493,7 @@ def start_api(store, port=PORT, offsets=None, territory=None, gaps=None):
     来た個体が黙って引く方が分かりやすい。
     """
     try:
-        server = _ApiServer((HOST, port), make_handler(store, offsets, territory, gaps))
+        server = _ApiServer((HOST, port), make_handler(store, offsets, territory, gaps, resets))
     except OSError as e:
         _log(f"api: port {port} を掴めないので起動を止める ({e})")
         raise SystemExit(f"hekoo は既に起動している (port {port})")
@@ -876,6 +880,28 @@ class GapState:
             self._values[zone] = value
 
 
+class ResetState:
+    """配置リセット要求の置き場所。
+
+    POST /reset と右帯メニューが世代を進め、両帯が次の tick で
+    一度引っ込んで配置状態を捨てる。セグメント、offset、gap の
+    申告は残す。HTTP スレッドが書き、両帯が読むので錠前つき。
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._generation = 0
+
+    def request(self):
+        with self._lock:
+            self._generation += 1
+            return self._generation
+
+    def generation(self):
+        with self._lock:
+            return self._generation
+
+
 class PlateState:
     """両帯で共有するプレート alpha の置き場所。
 
@@ -1157,6 +1183,7 @@ class StripHost:
     ID_EXIT = 1001
     ID_VERSION = 1002  # バージョン表記 (選んでも何もしない名乗り専用)
     ID_ALPHA = 1003    # プレートの alpha 切り替え (255 ⇄ 1)
+    ID_RESET = 1004    # 配置リセット (引っ込めて座り直す)
     ID_GAP_BASE = 1100  # 右 gap の数値サブメニュー (ID_GAP_BASE + 候補の添字)
     GAP_CHOICES = (0, 4, 8, 10, 12, 16)
 
@@ -1164,12 +1191,14 @@ class StripHost:
     WINDOW_TITLE = "hekoo"
 
     def __init__(self, store, zone_state=None, offset_state=None, territory_state=None,
-                 plate_state=None, gap_state=None):
+                 plate_state=None, gap_state=None, reset_state=None):
         self.store = store
         self.zone_state = zone_state
         self.offset_state = offset_state
         self.territory_state = territory_state
         self.gap_state = gap_state
+        self.reset_state = reset_state
+        self._reset_seen = reset_state.generation() if reset_state is not None else 0
         self.plate_state = plate_state if plate_state is not None else PlateState()
         self._plate_seen = None  # 最後に描いたプレート alpha (変わったら描き直す)
         self._budget = None      # 現在の描画幅予算 (変わったら描き直す)
@@ -1326,6 +1355,36 @@ class StripHost:
             else:
                 (l_org, l_max), (r_org, r_max) = snap
                 _log(f"zone: left origin={l_org} max={l_max} / right origin={r_org} max={r_max}")
+
+    def _clear_placement_state(self):
+        """配置の追随状態を起動直後へ戻す。左帯は座席側も上書きする。"""
+        self._follower = AnchorFollower()
+
+    def _reset_placement_if_requested(self, label):
+        """リセット要求があれば一度引っ込んで配置状態を捨てる。
+
+        True を返した tick は描かずに終わる。次の tick で、残した
+        セグメントと申告のまま起動直後と同じ順番で座り直す。
+        """
+        if self.reset_state is None:
+            return False
+        generation = self.reset_state.generation()
+        if generation == self._reset_seen:
+            return False
+        self._reset_seen = generation
+        if self.hwnd is not None:
+            win32gui.ShowWindow(self.hwnd, win32con.SW_HIDE)
+        self._clear_placement_state()
+        self._version = -1
+        self._budget = None
+        self._size = (0, 0)
+        self._client_xy = (0, 0)
+        self._zstate = None
+        self._territory_seen = None
+        self._noplace_seen = False
+        self._degraded_seen = False
+        _log(f"reset: {label} placement generation={generation}")
+        return True
 
     def _gap(self, zone):
         """申告された境界の余白。申告の置き場所が無ければ 0。"""
@@ -1506,6 +1565,8 @@ class StripHost:
             self.attach()
             if self.tray is None:
                 return
+        if self._reset_placement_if_requested("right"):
+            return
         # タスクバーの位置・大きさ・向きが変わったら描き直させる。
         # オリエンテーションの変更は再描画で吸収する (本人の見立て)
         try:
@@ -1588,6 +1649,8 @@ class StripHost:
                 flags |= win32con.MF_CHECKED
             win32gui.AppendMenu(gap_menu, flags, self.ID_GAP_BASE + index, str(value))
         win32gui.AppendMenu(menu, win32con.MF_POPUP, gap_menu, "Gap right")
+        win32gui.AppendMenu(menu, win32con.MF_STRING, self.ID_RESET, "Reset placement")
+        win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
         win32gui.AppendMenu(menu, win32con.MF_STRING, self.ID_EXIT, "Exit")
         x, y = win32api.GetCursorPos()
         cmd = win32gui.TrackPopupMenu(
@@ -1604,6 +1667,10 @@ class StripHost:
                 self.gap_state.set("right", value)
             self._version = -1  # 次のタイマで描き直させる
             _log(f"menu: gap right={value}")
+        elif cmd == self.ID_RESET:
+            if self.reset_state is not None:
+                generation = self.reset_state.request()
+                _log(f"menu: reset placement generation={generation}")
         elif cmd == self.ID_EXIT:
             # 終了経路の可視化 (2026-11-28): メニュー Exit が空振りして
             # プロンプトに戻らなかった件の切り分け用。destroy の前後と
@@ -1636,15 +1703,22 @@ class LeftStripHost(StripHost):
     WINDOW_TITLE = "hekoo-left"
 
     def __init__(self, store, zone_state=None, offset_state=None, territory_state=None,
-                 plate_state=None, gap_state=None):
+                 plate_state=None, gap_state=None, reset_state=None):
         super().__init__(store, zone_state, offset_state, territory_state,
-                         plate_state, gap_state)
+                         plate_state, gap_state, reset_state)
         self._start_follower = StartFollower()
         self._eff_start = None     # 座り直し適用後の開始位置
         self._follow_seen = None   # 最後にログへ出した開始位置
 
     def _on_rbuttonup(self, hwnd, msg, wparam, lparam):
         return 0
+
+    def _clear_placement_state(self):
+        super()._clear_placement_state()
+        self._start_follower = StartFollower()
+        self._eff_start = None
+        self._follow_seen = None
+        self._wall_seen = None
 
     def _left_offset(self):
         """現在の左起点オフセット (申告があればそれ、無ければ既定値)。"""
@@ -1744,6 +1818,8 @@ class LeftStripHost(StripHost):
             self.attach()
             if self.tray is None:
                 return
+        if self._reset_placement_if_requested("left"):
+            return
         try:
             rect = win32gui.GetWindowRect(self.tray)
         except Exception:
@@ -1900,13 +1976,14 @@ def main():
     store = SegmentStore()
     offsets = OffsetState()
     gaps = GapState()
+    resets = ResetState()
     territory = TerritoryState()
-    start_api(store, offsets=offsets, territory=territory, gaps=gaps)
+    start_api(store, offsets=offsets, territory=territory, gaps=gaps, resets=resets)
     zones = ZoneState()
     start_zone_observer(zones)
     plate = PlateState()
-    host = StripHost(store, zones, territory_state=territory, plate_state=plate, gap_state=gaps)
-    left = LeftStripHost(store, zones, offsets, territory, plate_state=plate, gap_state=gaps)
+    host = StripHost(store, zones, territory_state=territory, plate_state=plate, gap_state=gaps, reset_state=resets)
+    left = LeftStripHost(store, zones, offsets, territory, plate_state=plate, gap_state=gaps, reset_state=resets)
     watchdog = Watchdog([host, left])
     watchdog.start()
     host.attach()

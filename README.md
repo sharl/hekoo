@@ -134,6 +134,21 @@ restart - a periodic declaration, like the offset, works well. The
 right gap can also be picked from the strip's right-click menu, under
 "Gap right", while looking at the result.
 
+### reset placement
+
+If the seating order gets tangled, placement can be reset without
+restarting hekoo. Both strips hide for one tick, drop their seating
+state, and sit down again as they did at startup. Segments and the
+offset and gap declarations are kept:
+
+```bash
+$ curl -s -X POST 192.168.0.1:19876/reset
+{"ok": true, "reset": 1}
+```
+
+"Reset placement" in the right strip's right-click menu does the
+same thing.
+
 ### get segments
 
 ```bash
