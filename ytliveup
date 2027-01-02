@@ -125,8 +125,12 @@ for WAIT_ID in ${WAIT_IDS}; do
 		    for i in $(seq ${CHECK_INTERVAL}); do
 			aft="${mm}${sp:0:1}"
 			# log aft=${aft}
+			text=
+			if [[ "${aft}" =~ h$ ]] && [ "${aft/h/}" -le 12 ]; then
+			    text="${aft}"
+			fi
 			jo \
-			    text="${aft}" \
+			    text="${text}" \
 			    image="$(curl -s ${ICON_URL} | convert - -resize 10% - | base64 -w0)" \
 			    zone="${ZONE:-left}" ttl="${TTL}" | \
 			    curl -s --json @- "${SEGMENT_URL}" | jq .ok |\
